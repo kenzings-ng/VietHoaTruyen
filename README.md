@@ -19,8 +19,14 @@ Công cụ desktop trên Windows giúp tải chương truyện tranh từ link w
 
 - **Tab `Từ Link Truyện`**:
   - Hỗ trợ đa nguồn: **Kuaikan Manhua**, **Manhuagui** (bao gồm trang phân trang), **Newtoki / Manatoki**, **MangaDex**, và bộ quét tổng quát cho các trang đọc truyện HTML/phân trang khác.
-  - Dùng **Gemini API Key** để OCR + dịch tự động, sau đó phục chế nền bóng thoại và dàn chữ Việt trực tiếp lên tranh.
-  - Trên Windows, API key sau khi nhập ở tab `Từ Link Truyện` và bấm **Bắt đầu Việt hóa** được mã hóa bằng Windows DPAPI và lưu an toàn tại `%LOCALAPPDATA%\VietHoaTruyen\secrets.dat` (chỉ cần nhập 1 lần).
+  - Hỗ trợ **nhiều AI Agent qua API Key** (chọn trực tiếp trên giao diện, có thể chọn hoặc tự gõ tên **Model**):
+    - **Gemini (Google AI)** (`GEMINI_API_KEY`)
+    - **OpenAI / Codex (GPT)** (`OPENAI_API_KEY`)
+    - **Claude (Anthropic)** (`ANTHROPIC_API_KEY`)
+    - **Grok (xAI)** (`XAI_API_KEY`)
+    - **OpenRouter (Đa model)** (`OPENROUTER_API_KEY`)
+    - **Custom API (OpenAI-Compatible)** — hỗ trợ nhập **Base URL**, **Model** và **API Key** tùy chọn (Ollama, LM Studio, Qwen VL, Groq, Proxy…).
+  - Trên Windows, API key và cấu hình theo từng provider sau khi nhập ở tab `Từ Link Truyện` và bấm **Bắt đầu Việt hóa** được mã hóa bằng Windows DPAPI và lưu riêng tại `%LOCALAPPDATA%\VietHoaTruyen\secrets.dat` (chỉ cần nhập 1 lần cho mỗi provider).
 - **Tab `Từ File PDF Có Sẵn`**:
   - Chọn file `.pdf` đã có mục `[OCR]` và `[Dịch]` để chèn chữ Việt lên trang truyện và xuất ra file `- Việt hóa.pdf` ngay cạnh file nguồn.
 - **Tùy chọn xử lý**:

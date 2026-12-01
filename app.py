@@ -13,9 +13,11 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from PIL import ImageTk
 from comic_ocr_translate import (
+    AI_PROVIDERS,
     APP_DIR,
-    load_gemini_api_key,
-    save_gemini_api_key,
+    load_ai_settings,
+    load_provider_api_key,
+    save_ai_settings,
     translate_and_apply,
 )
 from viet_hoa import Region, convert, paint
@@ -260,14 +262,39 @@ def gui(initial=None):
         style="Sub.TLabel",
     ).grid(row=1, column=0, sticky="w", pady=(2, 12))
 
-    saved_key = load_gemini_api_key() or ""
+    ai_settings = load_ai_settings()
+    current_pid = ai_settings.get("active_provider", "gemini")
+    if current_pid not in AI_PROVIDERS:
+        current_pid = "gemini"
+
+    provider_state: dict[str, dict[str, str]] = {}
+    for pid, meta in AI_PROVIDERS.items():
+        saved_entry = ai_settings.get("providers", {}).get(pid, {})
+        key_val = (saved_entry.get("api_key") or "").strip()
+        if not key_val:
+            for env_name in meta["env_vars"]:
+                env_val = os.environ.get(env_name, "").strip()
+                if env_val:
+                    key_val = env_val
+                    break
+        provider_state[pid] = {
+            "api_key": key_val,
+            "model": (saved_entry.get("model") or "").strip(),
+            "base_url": (saved_entry.get("base_url") or meta["default_base_url"]).strip(),
+        }
+
+    provider_labels = [meta["label"] for meta in AI_PROVIDERS.values()]
+    label_to_pid = {meta["label"]: pid for pid, meta in AI_PROVIDERS.items()}
+
     source_var = tk.StringVar(value=initial or "")
     url_var = tk.StringVar()
     out_dir_var = tk.StringVar(value=str(APP_DIR / "comic_output"))
-    api_key_var = tk.StringVar(value=saved_key)
-    key_hint_var = tk.StringVar(
-        value="Đã tự nạp API key đã lưu." if saved_key else "Chỉ cần nhập 1 lần, phần mềm sẽ tự lưu lại."
-    )
+    provider_label_var = tk.StringVar(value=AI_PROVIDERS[current_pid]["label"])
+    model_var = tk.StringVar()
+    api_key_var = tk.StringVar()
+    base_url_var = tk.StringVar()
+    key_title_var = tk.StringVar()
+    key_hint_var = tk.StringVar()
     stitch_var = tk.BooleanVar(value=True)
     compact_var = tk.BooleanVar(value=True)
     review_var = tk.BooleanVar(value=False)
@@ -296,11 +323,38 @@ def gui(initial=None):
     url_entry = ttk.Entry(tab_url, textvariable=url_var, font=("Segoe UI", 10))
     url_entry.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 10), ipady=3)
 
-    ttk.Label(tab_url, text="Gemini API Key", style="Card.TLabel").grid(
-        row=2, column=0, columnspan=2, sticky="w"
+    ai_row = ttk.Frame(tab_url, style="Card.TFrame")
+    ai_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+    ai_row.columnconfigure(0, weight=1)
+    ai_row.columnconfigure(1, weight=1)
+
+    ttk.Label(ai_row, text="AI Agent (API)", style="Card.TLabel").grid(
+        row=0, column=0, sticky="w", padx=(0, 8)
+    )
+    ttk.Label(ai_row, text="Model", style="Card.TLabel").grid(
+        row=0, column=1, sticky="w"
+    )
+    provider_combo = ttk.Combobox(
+        ai_row,
+        textvariable=provider_label_var,
+        values=provider_labels,
+        state="readonly",
+        font=("Segoe UI", 10),
+    )
+    provider_combo.grid(row=1, column=0, sticky="ew", pady=(4, 0), padx=(0, 8), ipady=2)
+
+    model_combo = ttk.Combobox(
+        ai_row,
+        textvariable=model_var,
+        font=("Segoe UI", 10),
+    )
+    model_combo.grid(row=1, column=1, sticky="ew", pady=(4, 0), ipady=2)
+
+    ttk.Label(tab_url, textvariable=key_title_var, style="Card.TLabel").grid(
+        row=3, column=0, columnspan=2, sticky="w"
     )
     key_entry = ttk.Entry(tab_url, textvariable=api_key_var, show="*", font=("Segoe UI", 10))
-    key_entry.grid(row=3, column=0, sticky="ew", pady=(4, 2), ipady=3)
+    key_entry.grid(row=4, column=0, sticky="ew", pady=(4, 2), ipady=3)
 
     def toggle_key():
         key_entry.configure(show="" if show_key.get() else "*")
@@ -308,16 +362,69 @@ def gui(initial=None):
     eye_chk = ttk.Checkbutton(
         tab_url, text="Hiện", variable=show_key, command=toggle_key, style="Card.TCheckbutton"
     )
-    eye_chk.grid(row=3, column=1, padx=(8, 0))
+    eye_chk.grid(row=4, column=1, padx=(8, 0))
     ttk.Label(tab_url, textvariable=key_hint_var, style="CardHint.TLabel").grid(
-        row=4, column=0, columnspan=2, sticky="w", pady=(0, 10)
+        row=5, column=0, columnspan=2, sticky="w", pady=(0, 8)
     )
 
+    base_url_lbl = ttk.Label(
+        tab_url, text="Base URL (OpenAI-Compatible)", style="Card.TLabel"
+    )
+    base_url_lbl.grid(row=6, column=0, columnspan=2, sticky="w")
+    base_url_entry = ttk.Entry(tab_url, textvariable=base_url_var, font=("Segoe UI", 9))
+    base_url_entry.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(4, 8), ipady=2)
+
+    def _apply_provider_ui(pid: str, resize: bool = False):
+        meta = AI_PROVIDERS[pid]
+        st = provider_state[pid]
+        api_key_var.set(st["api_key"])
+        if meta["custom_url"]:
+            model_combo.configure(values=meta["default_models"])
+            model_var.set(st["model"])
+            base_url_var.set(st["base_url"] or meta["default_base_url"])
+            base_url_lbl.grid()
+            base_url_entry.grid()
+        else:
+            model_combo.configure(values=["(Tự động)", *meta["default_models"]])
+            model_var.set(st["model"] or "(Tự động)")
+            base_url_lbl.grid_remove()
+            base_url_entry.grid_remove()
+
+        key_title_var.set(meta["key_label"])
+        key_hint_var.set(
+            "Đã tự nạp API key đã lưu." if st["api_key"] else meta["key_hint"]
+        )
+        if resize:
+            root.update_idletasks()
+            req_h = root.winfo_reqheight()
+            if root.winfo_height() < req_h:
+                root.geometry(f"{max(root.winfo_width(), 640)}x{req_h}")
+
+    def on_provider_change(_event=None):
+        nonlocal current_pid
+        new_pid = label_to_pid.get(provider_label_var.get(), "gemini")
+        if new_pid != current_pid:
+            raw_model = model_var.get().strip()
+            provider_state[current_pid] = {
+                "api_key": api_key_var.get().strip(),
+                "model": "" if raw_model == "(Tự động)" else raw_model,
+                "base_url": (
+                    base_url_var.get().strip()
+                    if AI_PROVIDERS[current_pid]["custom_url"]
+                    else provider_state[current_pid]["base_url"]
+                ),
+            }
+            current_pid = new_pid
+        _apply_provider_ui(current_pid, resize=True)
+
+    provider_combo.bind("<<ComboboxSelected>>", on_provider_change)
+    _apply_provider_ui(current_pid, resize=False)
+
     ttk.Label(tab_url, text="Thư mục lưu kết quả", style="Card.TLabel").grid(
-        row=5, column=0, columnspan=2, sticky="w"
+        row=8, column=0, columnspan=2, sticky="w"
     )
     out_entry = ttk.Entry(tab_url, textvariable=out_dir_var, font=("Segoe UI", 9))
-    out_entry.grid(row=6, column=0, sticky="ew", pady=(4, 0), ipady=2)
+    out_entry.grid(row=9, column=0, sticky="ew", pady=(4, 0), ipady=2)
 
     def browse_out_dir():
         d = filedialog.askdirectory(initialdir=out_dir_var.get() or str(APP_DIR))
@@ -325,7 +432,7 @@ def gui(initial=None):
             out_dir_var.set(d)
 
     pick_out_btn = ttk.Button(tab_url, text="Đổi…", command=browse_out_dir)
-    pick_out_btn.grid(row=6, column=1, padx=(8, 0), pady=(4, 0))
+    pick_out_btn.grid(row=9, column=1, padx=(8, 0), pady=(4, 0))
 
     # --- Tab 2: File PDF có sẵn ---
     tab_pdf = ttk.Frame(tabs, style="Card.TFrame", padding=16)
@@ -423,8 +530,11 @@ def gui(initial=None):
 
     inputs_to_lock = [
         url_entry,
+        provider_combo,
+        model_combo,
         key_entry,
         eye_chk,
+        base_url_entry,
         out_entry,
         pick_out_btn,
         pdf_entry,
@@ -443,6 +553,8 @@ def gui(initial=None):
             tabs.tab(idx_tab, state=state)
         for w in inputs_to_lock:
             w.configure(state=state)
+        if not is_busy:
+            provider_combo.configure(state="readonly")
         cancel_btn.configure(state="normal" if is_busy else "disabled")
         start_btn.configure(bg="#93c5fd" if is_busy else "#2563eb")
         if is_busy:
@@ -562,19 +674,48 @@ def gui(initial=None):
                 messagebox.showinfo("Thiếu link", "Hãy dán link chương truyện vào ô nhập.")
                 url_entry.focus_set()
                 return
+            pid = label_to_pid.get(provider_label_var.get(), current_pid)
+            meta = AI_PROVIDERS[pid]
             entered_key = api_key_var.get().strip()
-            api_key = entered_key or load_gemini_api_key()
-            if not api_key:
+            raw_model = model_var.get().strip()
+            entered_model = "" if raw_model in ("", "(Tự động)") else raw_model
+            entered_url = base_url_var.get().strip()
+
+            api_key = entered_key or load_provider_api_key(pid) or ""
+            if meta["requires_key"] and not api_key:
                 messagebox.showwarning(
-                    "Thiếu Gemini API Key",
-                    "Cần Gemini API Key để OCR và dịch sang tiếng Việt.\n"
-                    "Hãy dán key vào ô Gemini API Key (chỉ cần nhập 1 lần).",
+                    f"Thiếu {meta['key_label']}",
+                    f"Cần {meta['key_label']} để OCR và dịch sang tiếng Việt.\n"
+                    f"Hãy dán key vào ô {meta['key_label']} (chỉ cần nhập 1 lần).",
                 )
                 key_entry.focus_set()
                 return
+            if meta["custom_url"] and (not entered_url or not entered_model):
+                messagebox.showwarning(
+                    "Thiếu thông tin Custom API",
+                    "Vui lòng nhập đầy đủ Base URL và tên Model cho Custom API.",
+                )
+                if not entered_url:
+                    base_url_entry.focus_set()
+                else:
+                    model_combo.focus_set()
+                return
+
+            provider_state[pid] = {
+                "api_key": entered_key or api_key,
+                "model": entered_model,
+                "base_url": entered_url if meta["custom_url"] else meta["default_base_url"],
+            }
+            save_ai_settings(
+                provider=pid,
+                api_key=entered_key,
+                model=entered_model,
+                base_url=entered_url if meta["custom_url"] else None,
+                set_active=True,
+                clear_empty_key=(meta["custom_url"] and not entered_key),
+            )
             if entered_key:
-                save_gemini_api_key(entered_key)
-                key_hint_var.set("Đã mã hóa & lưu API key an toàn cho tài khoản Windows.")
+                key_hint_var.set(f"Đã mã hóa & lưu {meta['key_label']} an toàn cho tài khoản Windows.")
             out_dir = out_dir_var.get().strip() or str(APP_DIR / "comic_output")
 
             def task(progress, _notices, review_cb):
@@ -582,7 +723,10 @@ def gui(initial=None):
                     url=url,
                     output_dir=out_dir,
                     make_pdf=True,
-                    api_key=api_key,
+                    engine=pid,
+                    api_key=api_key or None,
+                    model=entered_model or None,
+                    base_url=entered_url if meta["custom_url"] else None,
                     apply_viet_hoa=True,
                     stitch=stitch_var.get(),
                     compact=compact_var.get(),
@@ -622,8 +766,8 @@ def gui(initial=None):
     start_btn.configure(command=start_action)
 
     root.update_idletasks()
-    w = max(root.winfo_reqwidth(), 620)
-    h = max(root.winfo_reqheight(), 500)
+    w = max(root.winfo_reqwidth(), 640)
+    h = max(root.winfo_reqheight(), 560)
     sx = max(0, (root.winfo_screenwidth() - w) // 2)
     sy = max(0, (root.winfo_screenheight() - h) // 2)
     root.geometry(f"{w}x{h}+{sx}+{sy}")
@@ -650,7 +794,15 @@ if __name__ == "__main__":
         default=str(APP_DIR / "comic_output"),
         help="Thư mục lưu kết quả khi dùng --url hoặc --images-dir.",
     )
-    parser.add_argument("--api-key", default=None, help="Gemini API Key.")
+    parser.add_argument(
+        "--engine",
+        choices=["auto", "tesseract", *AI_PROVIDERS.keys()],
+        default="auto",
+        help="AI Agent / Engine OCR.",
+    )
+    parser.add_argument("--api-key", default=None, help="API Key cho AI Agent đã chọn.")
+    parser.add_argument("--model", default=None, help="Tên model AI tùy chọn.")
+    parser.add_argument("--base-url", default=None, help="Base URL cho Custom / OpenAI-Compatible API.")
     parser.add_argument("--max-pages", type=int, default=None)
     parser.add_argument("--no-viet-hoa", action="store_true")
     parser.add_argument("--lossless", action="store_true")
@@ -663,7 +815,10 @@ if __name__ == "__main__":
                 images_dir=args.images_dir,
                 output_dir=args.output_dir,
                 make_pdf=True,
+                engine=args.engine,
                 api_key=args.api_key,
+                model=args.model,
+                base_url=args.base_url,
                 max_pages=args.max_pages,
                 apply_viet_hoa=not args.no_viet_hoa,
                 viet_hoa_output=args.output,

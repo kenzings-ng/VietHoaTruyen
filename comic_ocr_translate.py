@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
 import os
 import re
@@ -26,6 +27,7 @@ import shutil
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -146,58 +148,265 @@ def _dpapi_crypt(data: bytes, encrypt: bool) -> bytes:
         ctypes.windll.kernel32.LocalFree(out.pbData)
 
 
-def load_gemini_api_key(cli_key: str | None = None) -> str | None:
-    if cli_key and cli_key.strip():
-        return cli_key.strip()
-    env_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if env_key:
-        return env_key
+AI_PROVIDERS: dict[str, dict] = {
+    "gemini": {
+        "label": "Gemini (Google AI)",
+        "api_style": "gemini",
+        "env_vars": ("GEMINI_API_KEY",),
+        "default_base_url": "https://generativelanguage.googleapis.com",
+        "default_models": [
+            "gemini-2.5-flash",
+            "gemini-3.5-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-3-flash-preview",
+        ],
+        "requires_key": True,
+        "custom_url": False,
+        "key_label": "Gemini API Key",
+        "key_hint": "Lấy API key tại aistudio.google.com (mã hóa lưu riêng cho Windows).",
+    },
+    "openai": {
+        "label": "OpenAI / Codex (GPT)",
+        "api_style": "openai_compat",
+        "env_vars": ("OPENAI_API_KEY",),
+        "default_base_url": "https://api.openai.com/v1",
+        "default_models": [
+            "gpt-4.1-mini",
+            "gpt-5-mini",
+            "gpt-4o-mini",
+            "gpt-4o",
+            "gpt-4.1",
+            "gpt-5",
+        ],
+        "requires_key": True,
+        "custom_url": False,
+        "key_label": "OpenAI API Key",
+        "key_hint": "Dùng OpenAI API Key (platform.openai.com) cho các model GPT / Codex.",
+    },
+    "claude": {
+        "label": "Claude (Anthropic)",
+        "api_style": "anthropic",
+        "env_vars": ("ANTHROPIC_API_KEY",),
+        "default_base_url": "https://api.anthropic.com/v1",
+        "default_models": [
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-opus-5-5",
+            "claude-3-5-sonnet-20241022",
+            "claude-3-5-haiku-20241022",
+        ],
+        "requires_key": True,
+        "custom_url": False,
+        "key_label": "Claude API Key",
+        "key_hint": "Dùng Anthropic API Key (platform.claude.com / console.anthropic.com).",
+    },
+    "xai": {
+        "label": "Grok (xAI)",
+        "api_style": "openai_compat",
+        "env_vars": ("XAI_API_KEY",),
+        "default_base_url": "https://api.x.ai/v1",
+        "default_models": [
+            "grok-4.7",
+            "grok-2-vision-1212",
+        ],
+        "requires_key": True,
+        "custom_url": False,
+        "key_label": "xAI (Grok) API Key",
+        "key_hint": "Dùng xAI API Key (console.x.ai) hỗ trợ Grok Vision.",
+    },
+    "openrouter": {
+        "label": "OpenRouter (Đa model)",
+        "api_style": "openai_compat",
+        "env_vars": ("OPENROUTER_API_KEY",),
+        "default_base_url": "https://openrouter.ai/api/v1",
+        "default_models": [
+            "google/gemini-2.5-flash",
+            "openai/gpt-4.1-mini",
+            "anthropic/claude-sonnet-5-5",
+            "qwen/qwen2.5-vl-72b-instruct",
+        ],
+        "requires_key": True,
+        "custom_url": False,
+        "key_label": "OpenRouter API Key",
+        "key_hint": "1 API key OpenRouter dùng nhiều model (GPT, Claude, Gemini, Qwen VL…).",
+    },
+    "custom": {
+        "label": "Custom API (OpenAI-Compatible)",
+        "api_style": "openai_compat",
+        "env_vars": ("CUSTOM_AI_API_KEY",),
+        "default_base_url": "http://localhost:11434/v1",
+        "default_models": [
+            "qwen2.5vl:7b",
+            "gemma3:12b",
+            "gpt-4.1-mini",
+        ],
+        "requires_key": False,
+        "custom_url": True,
+        "key_label": "API Key (tùy chọn với server nội bộ)",
+        "key_hint": "Hỗ trợ Groq, Qwen/DashScope, Ollama, LM Studio, Proxy chuẩn OpenAI.",
+    },
+}
+
+
+def _read_secret_dict() -> dict:
     sec = _secret_path()
     if sys.platform == "win32" and sec.exists():
         try:
             raw = _dpapi_crypt(sec.read_bytes(), encrypt=False)
-            key = (json.loads(raw.decode("utf-8")).get("gemini_api_key") or "").strip()
-            if key:
-                return key
+            data = json.loads(raw.decode("utf-8"))
+            if isinstance(data, dict):
+                return data
         except Exception:
             pass
-    for cfg_path in (_config_path(), _user_config_path(), REPO_ROOT / "config.json"):
-        if cfg_path.exists():
-            try:
-                with open(cfg_path, "r", encoding="utf-8") as f:
-                    key = (json.load(f).get("gemini_api_key") or "").strip()
-                    if key:
-                        return key
-            except Exception:
-                pass
-    return None
+    return {}
+
+
+def _read_json_dict(path: Path) -> dict:
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def _default_ai_settings() -> dict:
+    return {
+        "active_provider": "gemini",
+        "providers": {
+            pid: {
+                "api_key": "",
+                "model": "",
+                "base_url": meta["default_base_url"] if meta.get("custom_url") else "",
+            }
+            for pid, meta in AI_PROVIDERS.items()
+        },
+    }
+
+
+def _merge_settings_source(target: dict, src: dict) -> None:
+    if not isinstance(src, dict):
+        return
+    active = str(src.get("active_provider") or "").strip().lower()
+    if active in AI_PROVIDERS:
+        target["active_provider"] = active
+
+    legacy_gemini = str(src.get("gemini_api_key") or "").strip()
+    if legacy_gemini and not target["providers"]["gemini"]["api_key"]:
+        target["providers"]["gemini"]["api_key"] = legacy_gemini
+
+    raw_providers = src.get("providers")
+    if isinstance(raw_providers, dict):
+        for pid, entry in raw_providers.items():
+            if pid not in AI_PROVIDERS or not isinstance(entry, dict):
+                continue
+            dst = target["providers"][pid]
+            if str(entry.get("api_key") or "").strip():
+                dst["api_key"] = str(entry["api_key"]).strip()
+            if "model" in entry:
+                dst["model"] = str(entry.get("model") or "").strip()
+            if "base_url" in entry and str(entry.get("base_url") or "").strip():
+                dst["base_url"] = str(entry["base_url"]).strip()
+
+
+def load_ai_settings() -> dict:
+    settings = _default_ai_settings()
+    sources = [
+        _read_json_dict(REPO_ROOT / "config.json"),
+        _read_json_dict(_user_config_path()),
+        _read_json_dict(_config_path()),
+        _read_secret_dict(),
+    ]
+    for src in sources:
+        _merge_settings_source(settings, src)
+    return settings
+
+
+def save_ai_settings(
+    provider: str = "gemini",
+    api_key: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    *,
+    set_active: bool = True,
+    clear_empty_key: bool = False,
+) -> Path:
+    pid = provider if provider in AI_PROVIDERS else "gemini"
+    raw_store = _read_secret_dict()
+    if not raw_store:
+        raw_store = _read_json_dict(_user_config_path())
+    if not isinstance(raw_store, dict):
+        raw_store = {}
+
+    providers_map = raw_store.get("providers")
+    if not isinstance(providers_map, dict):
+        providers_map = {}
+    entry = providers_map.get(pid)
+    if not isinstance(entry, dict):
+        entry = {}
+
+    if api_key is not None:
+        clean_key = api_key.strip()
+        if clean_key:
+            entry["api_key"] = clean_key
+        elif clear_empty_key:
+            entry["api_key"] = ""
+    if model is not None:
+        entry["model"] = model.strip()
+    if base_url is not None:
+        entry["base_url"] = base_url.strip()
+
+    providers_map[pid] = entry
+    raw_store["providers"] = providers_map
+    if set_active:
+        raw_store["active_provider"] = pid
+
+    gemini_entry_key = str((providers_map.get("gemini") or {}).get("api_key") or "").strip()
+    if gemini_entry_key:
+        raw_store["gemini_api_key"] = gemini_entry_key
+    elif pid == "gemini" and clear_empty_key:
+        raw_store.pop("gemini_api_key", None)
+
+    if sys.platform == "win32":
+        try:
+            sec = _secret_path()
+            sec.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(raw_store, ensure_ascii=False).encode("utf-8")
+            sec.write_bytes(_dpapi_crypt(payload, encrypt=True))
+            return sec
+        except Exception:
+            pass
+
+    cfg_path = _user_config_path()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps(raw_store, ensure_ascii=False, indent=2), encoding="utf-8")
+    return cfg_path
+
+
+def load_provider_api_key(provider: str = "gemini", cli_key: str | None = None) -> str | None:
+    if cli_key and cli_key.strip():
+        return cli_key.strip()
+    pid = provider if provider in AI_PROVIDERS else "gemini"
+    for env_name in AI_PROVIDERS[pid]["env_vars"]:
+        env_val = os.environ.get(env_name, "").strip()
+        if env_val:
+            return env_val
+    settings = load_ai_settings()
+    saved_key = (settings["providers"][pid].get("api_key") or "").strip()
+    return saved_key or None
+
+
+def load_gemini_api_key(cli_key: str | None = None) -> str | None:
+    return load_provider_api_key("gemini", cli_key=cli_key)
 
 
 def save_gemini_api_key(api_key: str) -> Path | None:
     key = (api_key or "").strip()
     if not key:
         return None
-    if sys.platform == "win32":
-        try:
-            sec = _secret_path()
-            sec.parent.mkdir(parents=True, exist_ok=True)
-            payload = json.dumps({"gemini_api_key": key}, ensure_ascii=False).encode("utf-8")
-            sec.write_bytes(_dpapi_crypt(payload, encrypt=True))
-            return sec
-        except Exception:
-            pass
-    cfg_path = _user_config_path()
-    data: dict = {}
-    if cfg_path.exists():
-        try:
-            data = json.loads(cfg_path.read_text(encoding="utf-8")) or {}
-        except Exception:
-            data = {}
-    if data.get("gemini_api_key") != key:
-        data["gemini_api_key"] = key
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    return cfg_path
+    return save_ai_settings(provider="gemini", api_key=key, set_active=False)
 
 
 def resolve_lang(lang_arg: str, url: str | None = None) -> str:
@@ -258,11 +467,45 @@ def has_tesseract(lang: str) -> bool:
         return False
 
 
+def _resolve_auto_provider(
+    cli_key: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+) -> tuple[str, str | None]:
+    settings = load_ai_settings()
+    active = settings.get("active_provider", "gemini")
+    if cli_key and cli_key.strip():
+        pid = active if active in AI_PROVIDERS else "gemini"
+        return pid, cli_key.strip()
+
+    order = [active, "gemini", "openai", "claude", "xai", "openrouter", "custom"]
+    seen: set[str] = set()
+    for pid in order:
+        if pid in seen or pid not in AI_PROVIDERS:
+            continue
+        seen.add(pid)
+        key = load_provider_api_key(pid)
+        if key:
+            return pid, key
+        if pid == "custom" and pid == active:
+            saved = settings["providers"]["custom"]
+            eff_url = (base_url or saved.get("base_url") or "").strip()
+            eff_model = (model or saved.get("model") or "").strip()
+            if eff_url and eff_model:
+                return "custom", ""
+
+    fallback_pid = active if active in AI_PROVIDERS else "gemini"
+    return fallback_pid, None
+
+
 def choose_engine(
     requested: str,
     lang: str,
     api_key: str | None,
     ocr_only: bool = False,
+    *,
+    base_url: str | None = None,
+    model: str | None = None,
 ) -> str:
     if requested == "tesseract":
         if not has_tesseract(lang):
@@ -272,30 +515,53 @@ def choose_engine(
             )
         return "tesseract"
 
-    if requested == "gemini":
-        if not api_key:
+    if requested in AI_PROVIDERS:
+        meta = AI_PROVIDERS[requested]
+        if meta["requires_key"] and not api_key:
+            env_hint = ", ".join(meta["env_vars"])
             raise RuntimeError(
-                "Đã chọn --engine gemini nhưng không tìm thấy GEMINI_API_KEY "
-                "(truyền --api-key, biến môi trường GEMINI_API_KEY hoặc config.json)."
+                f"Đã chọn AI Agent '{meta['label']}' nhưng chưa có API Key "
+                f"(truyền --api-key, biến môi trường {env_hint}, hoặc nhập trên giao diện)."
             )
-        return "gemini"
+        if requested == "custom":
+            settings = load_ai_settings()["providers"]["custom"]
+            eff_url = (base_url or settings.get("base_url") or "").strip()
+            eff_model = (model or settings.get("model") or "").strip()
+            if not eff_url or not eff_model:
+                raise RuntimeError(
+                    "Đã chọn Custom API nhưng thiếu Base URL hoặc tên Model "
+                    "(truyền --base-url và --model hoặc nhập trên giao diện)."
+                )
+        return requested
 
-    # auto: khi cần dịch sang tiếng Việt bắt buộc có Gemini API key (Tesseract không dịch được)
+    if requested != "auto":
+        raise RuntimeError(f"Engine không hợp lệ: {requested!r}")
+
+    auto_pid, auto_key = _resolve_auto_provider(cli_key=api_key, base_url=base_url, model=model)
+    custom_cfg = load_ai_settings()["providers"]["custom"]
+    has_custom = (
+        auto_pid == "custom"
+        and bool((base_url or custom_cfg.get("base_url") or "").strip())
+        and bool((model or custom_cfg.get("model") or "").strip())
+    )
+    has_provider = bool(auto_key) or has_custom
+
     if not ocr_only:
-        if api_key:
-            return "gemini"
+        if has_provider:
+            return auto_pid
         raise RuntimeError(
-            "Chưa có Gemini API Key để OCR và dịch sang tiếng Việt.\n"
-            "- Nhập khóa vào ô Gemini API Key, đặt biến môi trường GEMINI_API_KEY hoặc tạo config.json.\n"
+            "Chưa có API Key để OCR và dịch sang tiếng Việt.\n"
+            "- Chọn AI Agent (Gemini, OpenAI/Codex, Claude, Grok, OpenRouter hoặc Custom API) "
+            "và nhập API Key trên giao diện, hoặc đặt biến môi trường (GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY…).\n"
             "- Nếu chỉ muốn OCR nguyên văn không dịch, dùng thêm cờ --ocr-only hoặc --engine tesseract."
         )
     if has_tesseract(lang):
         return "tesseract"
-    if api_key:
-        return "gemini"
+    if has_provider:
+        return auto_pid
     raise RuntimeError(
-        "Không tìm thấy Tesseract OCR cho ngôn ngữ này lẫn Gemini API Key.\n"
-        "- Để OCR + dịch tự động: thiết lập GEMINI_API_KEY, --api-key hoặc config.json.\n"
+        "Không tìm thấy Tesseract OCR cho ngôn ngữ này lẫn API Key.\n"
+        "- Để OCR + dịch tự động: thiết lập API Key cho Gemini/OpenAI/Claude/OpenRouter.\n"
         "- Hoặc dùng --ocr-only với ngôn ngữ có sẵn trong tessdata/ (chi_sim, vie)."
     )
 
@@ -389,11 +655,14 @@ def tesseract_ocr_image(img_path: str, lang: str = "chi_sim") -> list[str]:
 def _post_json(
     url: str,
     payload: dict,
-    timeout: int = 90,
+    timeout: int = 120,
     extra_headers: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     body = json.dumps(payload).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "VietHoaTruyen/1.0",
+    }
     if extra_headers:
         headers.update(extra_headers)
     req = urllib.request.Request(
@@ -410,15 +679,55 @@ def _post_json(
         return exc.code, err_body
 
 
-def gemini_ocr_batch(
-    image_paths: list[Path],
-    api_key: str,
-    lang: str = "chi_sim",
-    ocr_only: bool = False,
-    chunk_size: int = 5,
-    progress=print,
-) -> dict[str, dict]:
-    """OCR (và dịch tiếng Việt nếu không bật --ocr-only) theo từng batch ảnh bằng Gemini Vision."""
+def _sanitize_err_text(text: str, api_key: str | None = None) -> str:
+    cleaned = re.sub(r"(key|api[_-]?key)=[^&\s]+", r"\1=***", text or "", flags=re.I)
+    cleaned = re.sub(r"Bearer\s+\S+", "Bearer ***", cleaned, flags=re.I)
+    if api_key and api_key.strip():
+        cleaned = cleaned.replace(api_key.strip(), "***")
+    return cleaned
+
+
+def _encode_image_for_api(
+    img_path: Path,
+    max_bytes: int = 4_200_000,
+    max_dim: int = 7680,
+) -> tuple[str, str]:
+    ext = img_path.suffix.lower()
+    mime_map = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+    }
+    raw_bytes = img_path.stat().st_size
+    with Image.open(img_path) as im:
+        w, h = im.size
+        if raw_bytes <= max_bytes and max(w, h) <= max_dim and ext in mime_map:
+            return mime_map[ext], base64.b64encode(img_path.read_bytes()).decode("utf-8")
+
+        work = im
+        if max(w, h) > max_dim:
+            scale = max_dim / max(w, h)
+            work = work.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+        if work.mode in ("RGBA", "LA", "P"):
+            rgba = work.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[3])
+            work = bg
+        elif work.mode != "RGB":
+            work = work.convert("RGB")
+
+        for quality in (92, 85, 76):
+            buf = io.BytesIO()
+            work.save(buf, format="JPEG", quality=quality, optimize=True)
+            data = buf.getvalue()
+            if len(data) <= max_bytes or quality == 76:
+                return "image/jpeg", base64.b64encode(data).decode("utf-8")
+
+    return mime_map.get(ext, "image/jpeg"), base64.b64encode(img_path.read_bytes()).decode("utf-8")
+
+
+def _build_vision_instruction(lang: str, ocr_only: bool) -> str:
     lang_label = {
         "eng": "English",
         "chi_sim": "Simplified Chinese",
@@ -437,29 +746,368 @@ def gemini_ocr_batch(
         )
     )
 
-    instruction = (
+    return (
         f"Bạn là hệ thống OCR truyện tranh/webtoon chuyên nghiệp (ngôn ngữ gốc ưu tiên: {lang_label}).\n"
         "Nhiệm vụ cho từng ảnh được gửi theo thứ tự:\n"
         "1. CHỈ đọc lời thoại nằm trong bóng thoại (speech bubbles), hộp dẫn truyện (narration boxes) và bảng thông báo hệ thống/game.\n"
-        "2. BỎ QUA hoàn toàn chữ hiệu ứng âm thanh vẽ tay (SFX như 轰, 啪, 吼, 砰, 嗡, 哔, 呼, 飒, 哈, 쾅, 퍽, 후, 쓱, 탁), logo tên truyện thư pháp lớn (ví dụ: 全职剑修), dòng credit (原著, 编剧, 分镜, 主笔, 助手, 制作方), watermark/cảnh báo bản quyền/banner quảng cáo tên miền web truyện (快看漫画, 未经许可，不能转载。一经发现，必追究法律责任。, 뉴토끼, 뉴엑스툰, 마나토끼, 툰코, 툰코웹툰, TOON, newtoki, newxtoon, câu quảng cáo kiểu '이 작품은 툰코에서 이어서 보실 수 있습니다' hoặc '주소창에 ... 검색하세요'), và chữ nền/môi trường (chữ trên lịch, tường, bảng hiệu, biển chỉ đường, màn hình điện thoại/ti vi, chữ nghiêng bối cảnh). Nếu trang chỉ có SFX, tiêu đề, banner web hoặc chữ nền mà không có bóng thoại/hộp thoại thì trả về 'ocr_lines': [], 'translated_vi': \"\".\n"
+        "2. BỎ QUA hoàn toàn chữ hiệu ứng âm thanh vẽ tay (SFX như 轰, 啪, 吼, 砰, 嗡, 哔, 呼, 飒, 哈, 쾅, 퍽, 후, 쓱, 탁), "
+        "logo tên truyện thư pháp lớn (ví dụ: 全职剑修), dòng credit (原著, 编剧, 分镜, 主笔, 助手, 制作方), "
+        "watermark/cảnh báo bản quyền/banner quảng cáo tên miền web truyện "
+        "(快看漫画, 未经许可，不能转载。一经发现，必追究法律责任。, 뉴토끼, 뉴엑스툰, 마나토끼, 툰코, 툰코웹툰, TOON, newtoki, newxtoon, "
+        "câu quảng cáo kiểu '이 작품은 툰코에서 이어서 보실 수 있습니다' hoặc '주소창에 ... 검색하세요'), "
+        "và chữ nền/môi trường (chữ trên lịch, tường, bảng hiệu, biển chỉ đường, màn hình điện thoại/ti vi, chữ nghiêng bối cảnh). "
+        "Nếu trang chỉ có SFX, tiêu đề, banner web hoặc chữ nền mà không có bóng thoại/hộp thoại thì trả về 'ocr_lines': [], 'translated_vi': \"\".\n"
         "3. Sắp xếp các dòng chữ theo thứ tự đọc tự nhiên từ trên xuống dưới, trả về trong mảng 'ocr_lines'.\n"
         f"{translate_rule}"
-        "BẮT BUỘC trả về JSON hợp lệ theo schema:\n"
-        "[\n"
-        "  {\n"
-        "    \"image_index\": 0,\n"
-        "    \"ocr_lines\": [\"dòng 1\", \"dòng 2\"],\n"
-        "    \"translated_vi\": \"bản dịch tiếng Việt\"\n"
-        "  }\n"
-        "]"
+        "BẮT BUỘC trả về JSON hợp lệ theo đúng schema sau (không kèm giải thích):\n"
+        "{\n"
+        "  \"items\": [\n"
+        "    {\n"
+        "      \"image_index\": 0,\n"
+        "      \"ocr_lines\": [\"dòng 1\", \"dòng 2\"],\n"
+        "      \"translated_vi\": \"bản dịch tiếng Việt\"\n"
+        "    }\n"
+        "  ]\n"
+        "}"
     )
 
-    candidate_models = [
-        "gemini-2.5-flash",
-        "gemini-3.5-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-3-flash-preview",
-    ]
+
+def _extract_json_payload(raw_text: str):
+    content = (raw_text or "").strip()
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", content, flags=re.I)
+    if fence:
+        content = fence.group(1).strip()
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(content):
+            if ch in "{[":
+                try:
+                    obj, _ = decoder.raw_decode(content[idx:])
+                    return obj
+                except json.JSONDecodeError:
+                    continue
+        raise
+
+
+def _parse_ocr_items(raw_text: str, chunk_len: int) -> dict[int, dict]:
+    parsed = _extract_json_payload(raw_text)
+    if isinstance(parsed, dict):
+        items = None
+        for key in ("items", "results", "pages", "data"):
+            if isinstance(parsed.get(key), list):
+                items = parsed[key]
+                break
+        if items is None:
+            if chunk_len == 1 and ("ocr_lines" in parsed or "translated_vi" in parsed):
+                single = dict(parsed)
+                single.setdefault("image_index", 0)
+                items = [single]
+            else:
+                list_vals = [
+                    v
+                    for v in parsed.values()
+                    if isinstance(v, list) and (not v or all(isinstance(el, dict) for el in v))
+                ]
+                if len(list_vals) == 1:
+                    items = list_vals[0]
+        parsed = items
+
+    if not isinstance(parsed, list) or len(parsed) != chunk_len:
+        raise ValueError("Số kết quả OCR không khớp với số ảnh")
+
+    by_idx: dict[int, dict] = {}
+    for pos, raw_item in enumerate(parsed):
+        if not isinstance(raw_item, dict):
+            raise ValueError("Phần tử kết quả OCR không phải object")
+        idx = raw_item.get("image_index", pos if chunk_len == 1 else None)
+        lines = raw_item.get("ocr_lines")
+        if isinstance(lines, str):
+            lines = [ln.strip() for ln in lines.splitlines() if ln.strip()]
+        trans = raw_item.get("translated_vi")
+        if isinstance(trans, list) and all(isinstance(x, str) for x in trans):
+            trans = "\n".join(x.strip() for x in trans if x.strip())
+        if (
+            type(idx) is not int
+            or idx not in range(chunk_len)
+            or idx in by_idx
+            or not isinstance(lines, list)
+            or not all(isinstance(line, str) for line in lines)
+            or not isinstance(trans, str)
+        ):
+            raise ValueError("Cấu trúc kết quả OCR không hợp lệ")
+        by_idx[idx] = {
+            "image_index": idx,
+            "ocr_lines": lines,
+            "translated_vi": trans,
+        }
+    return by_idx
+
+
+def _build_openai_compat_endpoint(base_url: str) -> str:
+    url = base_url.strip().rstrip("/")
+    if url.endswith("/chat/completions"):
+        return url
+    if re.search(r"/v\d+(alpha|beta)?$", url):
+        return url + "/chat/completions"
+    return url + "/v1/chat/completions"
+
+
+def _build_anthropic_endpoint(base_url: str) -> str:
+    url = base_url.strip().rstrip("/")
+    if url.endswith("/messages"):
+        return url
+    if re.search(r"/v\d+$", url):
+        return url + "/messages"
+    return url + "/v1/messages"
+
+
+def _extract_gemini_text(response_json: dict) -> str:
+    candidate = response_json["candidates"][0]
+    if candidate.get("finishReason", "STOP") != "STOP":
+        raise ValueError(f"finishReason={candidate['finishReason']}")
+    parts_out = candidate["content"]["parts"]
+    text = "".join(
+        part.get("text", "") for part in parts_out if not part.get("thought")
+    ).strip()
+    if not text:
+        raise ValueError("Gemini trả về nội dung rỗng")
+    return text
+
+
+def _extract_openai_text(response_json: dict) -> str:
+    choices = response_json.get("choices") or []
+    if not choices:
+        raise ValueError("API không trả về choices")
+    choice = choices[0]
+    finish = choice.get("finish_reason")
+    if finish in ("length", "content_filter"):
+        raise ValueError(f"finish_reason={finish}")
+    msg = choice.get("message") or {}
+    content = msg.get("content")
+    if isinstance(content, list):
+        content = "".join(
+            str(blk.get("text") or "")
+            for blk in content
+            if isinstance(blk, dict) and blk.get("type") in ("text", "output_text")
+        )
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Phản hồi message.content rỗng")
+    return content.strip()
+
+
+def _extract_anthropic_text(response_json: dict) -> str:
+    if response_json.get("stop_reason") == "max_tokens":
+        raise ValueError("stop_reason=max_tokens")
+    blocks = response_json.get("content") or []
+    text = "".join(
+        str(b.get("text") or "")
+        for b in blocks
+        if isinstance(b, dict) and b.get("type") == "text"
+    ).strip()
+    if not text:
+        raise ValueError("Claude trả về nội dung rỗng")
+    return text
+
+
+def _build_provider_request(
+    provider: str,
+    model_name: str,
+    prompt_text: str,
+    encoded_images: list[tuple[str, str, str]],
+    api_key: str,
+    base_url: str,
+):
+    meta = AI_PROVIDERS[provider]
+    style = meta["api_style"]
+
+    if style == "gemini":
+        parts: list[dict] = [{"text": prompt_text}]
+        for idx, (fname, mime_type, b64_data) in enumerate(encoded_images):
+            parts.append({"text": f"--- Ảnh thứ {idx} ({fname}) ---"})
+            parts.append({"inline_data": {"mime_type": mime_type, "data": b64_data}})
+        root_url = (base_url or meta["default_base_url"]).strip().rstrip("/")
+        api_url = f"{root_url}/v1beta/models/{model_name}:generateContent"
+        payload = {
+            "contents": [{"parts": parts}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "responseMimeType": "application/json",
+            },
+        }
+        headers = {"x-goog-api-key": api_key}
+        return api_url, payload, headers, _extract_gemini_text
+
+    if style == "anthropic":
+        content_parts: list[dict] = [{"type": "text", "text": prompt_text}]
+        for idx, (fname, mime_type, b64_data) in enumerate(encoded_images):
+            content_parts.append({"type": "text", "text": f"--- Ảnh thứ {idx} ({fname}) ---"})
+            content_parts.append(
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": mime_type, "data": b64_data},
+                }
+            )
+        api_url = _build_anthropic_endpoint(base_url or meta["default_base_url"])
+        payload = {
+            "model": model_name,
+            "max_tokens": 4096,
+            "temperature": 0.1,
+            "messages": [{"role": "user", "content": content_parts}],
+        }
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+        }
+        return api_url, payload, headers, _extract_anthropic_text
+
+    # openai_compat: openai, xai, openrouter, custom
+    content_parts = [{"type": "text", "text": prompt_text}]
+    for idx, (fname, mime_type, b64_data) in enumerate(encoded_images):
+        content_parts.append({"type": "text", "text": f"--- Ảnh thứ {idx} ({fname}) ---"})
+        img_obj: dict[str, str] = {"url": f"data:{mime_type};base64,{b64_data}"}
+        if provider in ("openai", "xai", "openrouter"):
+            img_obj["detail"] = "high"
+        content_parts.append({"type": "image_url", "image_url": img_obj})
+
+    api_url = _build_openai_compat_endpoint(base_url or meta["default_base_url"])
+    payload: dict = {
+        "model": model_name,
+        "messages": [{"role": "user", "content": content_parts}],
+    }
+    if not re.match(r"^(?:.*/)?(gpt-5|o1|o3|o4)\b", model_name, flags=re.I):
+        payload["temperature"] = 0.1
+    if provider in ("openai", "openrouter", "xai"):
+        payload["response_format"] = {"type": "json_object"}
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    if provider == "openrouter":
+        headers["HTTP-Referer"] = "https://github.com/kenzings-ng/VietHoaTruyen"
+        headers["X-Title"] = "VietHoaTruyen"
+    return api_url, payload, headers, _extract_openai_text
+
+
+def _is_auth_fatal(status: int, resp_text: str) -> bool:
+    if status == 401:
+        return True
+    low = (resp_text or "").lower()
+    return any(
+        tok in low
+        for tok in (
+            "api_key_invalid",
+            "invalid_api_key",
+            "incorrect api key",
+            "authentication_error",
+            "invalid x-api-key",
+        )
+    )
+
+
+def _send_provider_chunk(
+    provider: str,
+    model_candidates: list[str],
+    prompt_text: str,
+    encoded_images: list[tuple[str, str, str]],
+    api_key: str,
+    base_url: str,
+    timeout: int = 120,
+) -> str:
+    meta = AI_PROVIDERS[provider]
+    last_err = ""
+    for model_name in model_candidates:
+        api_url, payload, headers, extractor = _build_provider_request(
+            provider=provider,
+            model_name=model_name,
+            prompt_text=prompt_text,
+            encoded_images=encoded_images,
+            api_key=api_key,
+            base_url=base_url,
+        )
+        cur_payload = dict(payload)
+        for attempt in range(2):
+            try:
+                status, resp_text = _post_json(
+                    api_url,
+                    cur_payload,
+                    timeout=timeout,
+                    extra_headers=headers,
+                )
+                if status == 200:
+                    response_json = json.loads(resp_text)
+                    return extractor(response_json)
+
+                safe_body = _sanitize_err_text(resp_text[:240], api_key)
+                last_err = f"{model_name} ({status}): {safe_body}"
+
+                if _is_auth_fatal(status, resp_text):
+                    raise RuntimeError(
+                        f"{meta['label']} từ chối API Key ({status}): {safe_body}"
+                    )
+
+                low_resp = resp_text.lower()
+                if status == 413 or "too large" in low_resp or "request_too_large" in low_resp:
+                    raise ValueError(f"Gói ảnh quá lớn ({status}): {safe_body}")
+
+                if status == 400 and meta["api_style"] == "openai_compat":
+                    stripped = False
+                    if "temperature" in low_resp and "temperature" in cur_payload:
+                        cur_payload.pop("temperature", None)
+                        stripped = True
+                    if ("response_format" in low_resp or "json_object" in low_resp) and "response_format" in cur_payload:
+                        cur_payload.pop("response_format", None)
+                        stripped = True
+                    if stripped:
+                        continue
+
+                if status in (429, 503, 529):
+                    time.sleep(2.0 * (attempt + 1))
+                else:
+                    break
+            except RuntimeError:
+                raise
+            except Exception as exc:
+                last_err = _sanitize_err_text(str(exc), api_key)
+                time.sleep(1.0)
+
+    raise RuntimeError(f"{meta['label']} OCR thất bại: {last_err}")
+
+
+def vision_ocr_batch(
+    image_paths: list[Path],
+    provider: str = "gemini",
+    api_key: str = "",
+    lang: str = "chi_sim",
+    ocr_only: bool = False,
+    chunk_size: int = 5,
+    model: str | None = None,
+    base_url: str | None = None,
+    progress=print,
+) -> dict[str, dict]:
+    """OCR (và dịch tiếng Việt nếu không bật --ocr-only) theo từng batch ảnh qua AI API đã chọn."""
+    pid = provider if provider in AI_PROVIDERS else "gemini"
+    meta = AI_PROVIDERS[pid]
+    clean_model = (model or "").strip()
+    if clean_model == "(Tự động)":
+        clean_model = ""
+    if clean_model:
+        model_candidates = [clean_model]
+    else:
+        model_candidates = list(meta["default_models"])
+    if not model_candidates:
+        raise ValueError(f"Cần chỉ định tên Model cho {meta['label']}.")
+
+    eff_base_url = (base_url or meta["default_base_url"]).strip()
+    instruction = _build_vision_instruction(lang=lang, ocr_only=ocr_only)
+    encoded_cache: dict[Path, tuple[str, str, str]] = {}
+
+    def get_encoded(img_path: Path) -> tuple[str, str, str]:
+        if img_path not in encoded_cache:
+            mime_type, b64_data = _encode_image_for_api(img_path)
+            encoded_cache[img_path] = (img_path.name, mime_type, b64_data)
+        return encoded_cache[img_path]
+
     results: dict[str, dict] = {}
     prior_history: list[tuple[str, str]] = []
     total = len(image_paths)
@@ -473,85 +1121,19 @@ def gemini_ocr_batch(
                 "chiêu thức và cách xưng hô):\n"
                 + ctx_lines
             )
-        parts: list[dict] = [{"text": prompt_text}]
-        for idx, img_path in enumerate(chunk):
-            ext = img_path.suffix.lower()
-            mime_type = "image/jpeg"
-            if ext == ".png":
-                mime_type = "image/png"
-            elif ext == ".webp":
-                mime_type = "image/webp"
-            b64_data = base64.b64encode(img_path.read_bytes()).decode("utf-8")
-            parts.append({"text": f"--- Ảnh thứ {idx} ({img_path.name}) ---"})
-            parts.append({"inline_data": {"mime_type": mime_type, "data": b64_data}})
 
-        payload = {
-            "contents": [{"parts": parts}],
-            "generationConfig": {
-                "temperature": 0.1,
-                "responseMimeType": "application/json",
-            },
-        }
-
-        response_json = None
-        last_err = ""
-        for model in candidate_models:
-            api_url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{model}:generateContent"
-            )
-            for attempt in range(2):
-                try:
-                    status, resp_text = _post_json(
-                        api_url,
-                        payload,
-                        timeout=90,
-                        extra_headers={"x-goog-api-key": api_key},
-                    )
-                    if status == 200:
-                        response_json = json.loads(resp_text)
-                        break
-                    last_err = f"{model} ({status}): {resp_text[:160]}"
-                    if status in (429, 503):
-                        time.sleep(2.0 * (attempt + 1))
-                    else:
-                        break
-                except Exception as exc:
-                    last_err = re.sub(r"key=[^&\s]+", "key=***", str(exc), flags=re.I)
-                    time.sleep(1.0)
-            if response_json is not None:
-                break
-
-        if response_json is None:
-            raise RuntimeError(f"Gemini OCR thất bại tại batch {start}: {last_err}")
-
+        encoded_images = [get_encoded(p) for p in chunk]
         try:
-            candidate = response_json["candidates"][0]
-            if candidate.get("finishReason", "STOP") != "STOP":
-                raise ValueError(f"finishReason={candidate['finishReason']}")
-            parts_out = candidate["content"]["parts"]
-            content = "".join(
-                part.get("text", "") for part in parts_out if not part.get("thought")
-            ).strip()
-            if content.startswith("```") and content.endswith("```"):
-                content = content.partition("\n")[2][:-3].strip()
-            parsed = json.loads(content)
-            if not isinstance(parsed, list) or len(parsed) != len(chunk):
-                raise ValueError("Số kết quả OCR không khớp với số ảnh")
-            by_idx = {}
-            for item in parsed:
-                idx = item["image_index"]
-                lines = item["ocr_lines"]
-                if (
-                    type(idx) is not int
-                    or idx not in range(len(chunk))
-                    or idx in by_idx
-                    or not isinstance(lines, list)
-                    or not all(isinstance(line, str) for line in lines)
-                    or not isinstance(item["translated_vi"], str)
-                ):
-                    raise ValueError("Cấu trúc kết quả OCR không hợp lệ")
-                by_idx[idx] = item
+            content = _send_provider_chunk(
+                provider=pid,
+                model_candidates=model_candidates,
+                prompt_text=prompt_text,
+                encoded_images=encoded_images,
+                api_key=api_key,
+                base_url=eff_base_url,
+                timeout=120,
+            )
+            by_idx = _parse_ocr_items(content, len(chunk))
         except (ValueError, IndexError, KeyError, TypeError, AttributeError) as exc:
             if len(chunk) > 1:
                 middle = len(chunk) // 2
@@ -565,7 +1147,7 @@ def gemini_ocr_batch(
                 process_chunk(chunk, start, retry_single=False)
                 return
             raise RuntimeError(
-                f"Gemini trả kết quả OCR lỗi cho trang {start + 1} ({chunk[0].name}): {exc}"
+                f"{meta['label']} trả kết quả OCR lỗi cho trang {start + 1} ({chunk[0].name}): {exc}"
             ) from exc
 
         for local_idx, img_path in enumerate(chunk):
@@ -584,12 +1166,32 @@ def gemini_ocr_batch(
 
     for start in range(0, total, chunk_size):
         end = min(start + chunk_size, total)
-        progress(f"Đang gửi Gemini OCR & dịch trang {start + 1}–{end}/{total}...")
+        progress(f"Đang gửi {meta['label']} OCR & dịch trang {start + 1}–{end}/{total}...")
         process_chunk(image_paths[start:end], start)
         if start + chunk_size < total:
             time.sleep(0.5)
 
     return results
+
+
+def gemini_ocr_batch(
+    image_paths: list[Path],
+    api_key: str,
+    lang: str = "chi_sim",
+    ocr_only: bool = False,
+    chunk_size: int = 5,
+    progress=print,
+) -> dict[str, dict]:
+    """OCR (và dịch tiếng Việt nếu không bật --ocr-only) theo từng batch ảnh bằng Gemini Vision."""
+    return vision_ocr_batch(
+        image_paths=image_paths,
+        provider="gemini",
+        api_key=api_key,
+        lang=lang,
+        ocr_only=ocr_only,
+        chunk_size=chunk_size,
+        progress=progress,
+    )
 
 
 def download_from_url(
@@ -895,6 +1497,8 @@ def translate_and_apply(
     ocr_only: bool = False,
     engine: str = "auto",
     api_key: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
     max_pages: int | None = None,
     merge_slices: bool = True,
     apply_viet_hoa: bool = True,
@@ -912,8 +1516,31 @@ def translate_and_apply(
     ocr_dir.mkdir(parents=True, exist_ok=True)
 
     resolved_lang = resolve_lang(lang, url)
-    resolved_key = load_gemini_api_key(api_key)
-    chosen_engine = choose_engine(engine, resolved_lang, resolved_key, ocr_only=ocr_only)
+    settings = load_ai_settings()
+    if engine in AI_PROVIDERS:
+        resolved_key = load_provider_api_key(engine, cli_key=api_key)
+    elif engine == "auto":
+        _, resolved_key = _resolve_auto_provider(cli_key=api_key, base_url=base_url, model=model)
+    else:
+        resolved_key = api_key
+
+    chosen_engine = choose_engine(
+        engine,
+        resolved_lang,
+        resolved_key,
+        ocr_only=ocr_only,
+        base_url=base_url,
+        model=model,
+    )
+    resolved_model = model
+    resolved_base_url = base_url
+    if chosen_engine in AI_PROVIDERS:
+        resolved_key = load_provider_api_key(chosen_engine, cli_key=api_key)
+        saved_provider_cfg = settings["providers"].get(chosen_engine, {})
+        if not (resolved_model and resolved_model.strip()):
+            resolved_model = saved_provider_cfg.get("model") or ""
+        if not (resolved_base_url and resolved_base_url.strip()):
+            resolved_base_url = saved_provider_cfg.get("base_url") or ""
 
     if url:
         raw_dir = out_dir / "raw_pages"
@@ -951,16 +1578,20 @@ def translate_and_apply(
     progress(f"Bắt đầu OCR {len(pages)} trang (engine={chosen_engine}, lang={resolved_lang})...")
     pages_data: list[dict] = []
 
-    if chosen_engine == "gemini":
-        gemini_map = gemini_ocr_batch(
+    if chosen_engine in AI_PROVIDERS:
+        ai_map = vision_ocr_batch(
             pages,
-            api_key=resolved_key,
+            provider=chosen_engine,
+            api_key=resolved_key or "",
             lang=resolved_lang,
             ocr_only=ocr_only,
+            chunk_size=5 if chosen_engine == "gemini" else 3,
+            model=resolved_model,
+            base_url=resolved_base_url,
             progress=progress,
         )
         for img_path in pages:
-            item = gemini_map.get(str(img_path), {})
+            item = ai_map.get(str(img_path), {})
             pages_data.append(
                 {
                     "image_path": str(img_path),
@@ -1074,6 +1705,8 @@ def run_pipeline(args: argparse.Namespace) -> dict:
         ocr_only=args.ocr_only,
         engine=args.engine,
         api_key=args.api_key,
+        model=args.model,
+        base_url=args.base_url,
         max_pages=args.max_pages,
         merge_slices=not args.no_merge_slices,
         apply_viet_hoa=not args.no_viet_hoa,
@@ -1115,14 +1748,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--engine",
-        choices=["auto", "tesseract", "gemini"],
+        choices=["auto", "tesseract", *AI_PROVIDERS.keys()],
         default="auto",
-        help="Engine OCR (mặc định: auto)",
+        help="AI Agent / Engine OCR (mặc định: auto)",
     )
     parser.add_argument(
         "--api-key",
         default=None,
-        help="Gemini API Key (tùy chọn, mặc định đọc từ GEMINI_API_KEY hoặc config.json)",
+        help="API Key cho AI Agent đã chọn (tùy chọn, mặc định đọc từ biến môi trường hoặc secrets.dat)",
+    )
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Tên model AI tùy chọn (vd: gemini-2.5-flash, gpt-4.1-mini, claude-sonnet-5-5)",
+    )
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="Base URL tùy chọn cho OpenAI-Compatible / Proxy / Ollama",
     )
     parser.add_argument(
         "--max-pages",

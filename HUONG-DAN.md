@@ -6,9 +6,9 @@ Mở nhanh bằng **[VietHoaTruyen.lnk](VietHoaTruyen.lnk)** (hoặc chạy tr�
 
 ## Sử dụng nhanh trên giao diện mới
 
-1. **Tab "Từ Link Kuaikan"** (mặc định):
-   - Dán link chương truyện Kuaikan Manhua.
-   - Nhập **Gemini API Key** (chỉ cần nhập **1 lần đầu**, phần mềm tự lưu vào `config.json`).
+1. **Tab "Từ Link Truyện"** (mặc định):
+   - Dán link chương truyện (**Kuaikan, Manhuagui, Newtoki, MangaDex**, hoặc web HTML).
+   - Chọn **AI Agent (API)** (**Gemini**, **OpenAI / Codex**, **Claude**, **Grok**, **OpenRouter**, hoặc **Custom API**), chọn/nhập **Model** nếu cần, và nhập **API Key** tương ứng (chỉ cần nhập **1 lần đầu**, phần mềm tự mã hóa lưu riêng vào `%LOCALAPPDATA%\VietHoaTruyen\secrets.dat` trên Windows).
    - Chọn **Bắt đầu Việt hóa**, theo dõi thanh % tiến độ và bấm **Mở file PDF vừa xuất** khi xong.
 2. **Tab "Từ File PDF Có Sẵn"**:
    - Chọn file PDF đã có mục `[OCR]` và `[Dịch]` rồi bấm **Bắt đầu Việt hóa**.
@@ -39,19 +39,19 @@ Giải nén toàn bộ thư mục. Trên Windows x64, cài Python 3.12 x64 kèm 
 
 ## Tải & dịch trực tiếp từ URL hoặc thư mục ảnh
 
-Công cụ tích hợp sẵn luồng tải ảnh từ Kuaikan Manhua, OCR/dịch bằng Gemini Vision, tạo PDF `[OCR]`/`[Dịch]` rồi tự động đưa sang bộ Việt hóa để thay chữ trực tiếp lên tranh.
+Công cụ tích hợp sẵn luồng tải ảnh đa nguồn, OCR/dịch bằng AI Agent đã chọn (Gemini, OpenAI/Codex, Claude, Grok, OpenRouter hoặc Custom API), tạo PDF `[OCR]`/`[Dịch]` rồi tự động đưa sang bộ Việt hóa để thay chữ trực tiếp lên tranh.
 
-- **Trên giao diện**: Mở `VietHoaPDF.cmd`, nhập **URL chương truyện**, thư mục lưu và **Gemini API Key** (hoặc đặt biến môi trường `GEMINI_API_KEY` / file `config.json`), rồi bấm **Tải, dịch & Việt hóa từ URL**.
+- **Trên giao diện**: Mở `VietHoaTruyen.exe` (hoặc `VietHoaPDF.cmd`), chọn **AI Agent**, dán **URL chương truyện** và **API Key** (hoặc đặt biến môi trường `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`), rồi bấm **Bắt đầu Việt hóa**.
 - **Qua dòng lệnh**:
 
 ```bat
-python comic_ocr_translate.py --url "https://www.kuaikanmanhua.com/webs/comic-next/418724" --output-dir ./comic_output
+python comic_ocr_translate.py --url "https://www.kuaikanmanhua.com/webs/comic-next/418724" --engine openai --model gpt-4.1-mini --output-dir ./comic_output
 ```
 
 Hoặc gọi trực tiếp qua `app.py`:
 
 ```bat
-VietHoaPDF.cmd --url "https://www.kuaikanmanhua.com/webs/comic-next/418724" --output-dir ./comic_output
+VietHoaPDF.cmd --url "https://www.kuaikanmanhua.com/webs/comic-next/418724" --engine claude --model claude-sonnet-5-5 --output-dir ./comic_output
 ```
 
 ## Dòng lệnh

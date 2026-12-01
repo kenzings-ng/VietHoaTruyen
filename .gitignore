@@ -1,0 +1,26 @@
+# Ảnh truyện, scene, OCR và PDF đã tải / đã Việt hóa
+comic_output/
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+# Key API & dữ liệu nhạy cảm
+config.json
+secrets.dat
+
+# Môi trường ảo, cache Python và thư mục build/đóng gói
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+build/
+dist/
+
+# Shortcut trỏ đường dẫn máy cá nhân & file tạm hệ điều hành
+*.lnk
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

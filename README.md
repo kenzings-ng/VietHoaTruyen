@@ -18,7 +18,7 @@ Công cụ desktop trên Windows giúp tải chương truyện tranh từ link w
 ## Tính năng chính
 
 - **Tab `Từ Link Truyện`**:
-  - Hỗ trợ đa nguồn: **Kuaikan Manhua**, **Manhuagui** (bao gồm trang phân trang), **Newtoki / Manatoki**, **MangaDex**, **MangaKatana**, và bộ quét tổng quát cho các trang đọc truyện HTML/phân trang khác.
+  - Hỗ trợ đa nguồn: **Kuaikan Manhua**, **Manhuagui** (bao gồm trang phân trang), **Newtoki / Manatoki**, **MangaDex**, **MangaKatana**, **MangaPark (`mangapark.pro`)**, và bộ quét tổng quát cho các trang đọc truyện HTML/phân trang khác.
   - Hỗ trợ **nhiều AI Agent qua API Key** (chọn trực tiếp trên giao diện, có thể chọn hoặc tự gõ tên **Model**):
     - **Gemini (Google AI)** (`GEMINI_API_KEY`)
     - **OpenAI / Codex (GPT)** (`OPENAI_API_KEY`)

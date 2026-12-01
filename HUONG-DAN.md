@@ -7,7 +7,7 @@ Mở nhanh bằng **[VietHoaTruyen.lnk](VietHoaTruyen.lnk)** (hoặc chạy tr�
 ## Sử dụng nhanh trên giao diện mới
 
 1. **Tab "Từ Link Truyện"** (mặc định):
-   - Dán link chương truyện (**Kuaikan, Manhuagui, Newtoki, MangaDex, MangaKatana**, hoặc web HTML).
+   - Dán link chương truyện (**Kuaikan, Manhuagui, Newtoki, MangaDex, MangaKatana, MangaPark**, hoặc web HTML).
    - Chọn **AI Agent (API)** (**Gemini**, **OpenAI / Codex**, **Claude**, **Grok**, **OpenRouter**, hoặc **Custom API**), chọn/nhập **Model** nếu cần, và nhập **API Key** tương ứng (chỉ cần nhập **1 lần đầu**, phần mềm tự mã hóa lưu riêng vào `%LOCALAPPDATA%\VietHoaTruyen\secrets.dat` trên Windows).
    - Chọn **Bắt đầu Việt hóa**, theo dõi thanh % tiến độ và bấm **Mở file PDF vừa xuất** khi xong.
 2. **Tab "Từ File PDF Có Sẵn"**:

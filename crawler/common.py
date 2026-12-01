@@ -45,9 +45,17 @@ def fetch_bytes(
         headers["Referer"] = referer
     if extra_headers:
         headers.update(extra_headers)
-    req = urllib.request.Request(safe_url(url), headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read(), (resp.headers.get("Content-Type") or "")
+    for attempt in range(3):
+        req = urllib.request.Request(safe_url(url), headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read(), (resp.headers.get("Content-Type") or "")
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if attempt == 2:
+                raise
+            time.sleep(0.35 * (attempt + 1))
 
 
 def fetch_text(

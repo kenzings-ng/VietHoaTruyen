@@ -728,7 +728,10 @@ class Reader:
 
         rec_res = self._run_art(image, cache=cache) or []
         wm_zones = []
-        toon_frag = re.compile(r"^(?:[STYV1I]?T+O+N?|N[O0]{2,}[I1]?X?|[TO0]{2,}N|ON|TO|OON)$", re.I)
+        toon_frag = re.compile(
+            r"^(?:[A-Z0-9]{0,2}[T1I]?[O0]{2,}N?|[STYV1I]?T+O+N?|N[O0]{2,}[I1]?X?|ON|TO)$",
+            re.I,
+        )
         domain_re = re.compile(
             r"(?:^|[^.])[a-z0-9-]{2,}\.(?:com|net|org|top|xyz|info|kr|jp|cn|tv|me|gg|io|cc|co|biz|app|site|club|live)$",
             re.I,
@@ -741,19 +744,19 @@ class Reader:
             x0, y0 = max(0, int(arr[:, 0].min())), max(0, int(arr[:, 1].min()))
             x1, y1 = min(image.width, int(arr[:, 0].max())), min(image.height, int(arr[:, 1].max()))
             if not is_wm and re.search(r"[A-Za-z]", txt) and toon_frag.fullmatch(txt) and x1 > x0 and y1 > y0:
-                bg65 = float(np.percentile(gray[y0:y1, x0:x1], 65))
-                if not _is_enclosed_bubble(rgb, (x0, y0, x1, y1), bg65):
-                    has_pill = any(
-                        min(px1, x1 + 25) > max(px0, x0 - 10) and (y1 - 24) <= py0 <= (y1 + 16)
-                        for px0, py0, px1, py1 in pill_boxes
-                    )
-                    if not has_pill:
-                        pill = rgb[min(image.height, y1 + 2) : min(image.height, y1 + 44), x0 : min(image.width, x1 + 10)].astype(np.int16)
-                        rose_cnt = int(
-                            ((pill[:, :, 0] > pill[:, :, 1] + 15) & (pill[:, :, 0] > 140) & (pill[:, :, 2] >= pill[:, :, 1] - 5)).sum()
-                        ) if pill.size else 0
-                        has_pill = rose_cnt >= 180
-                    is_wm = has_pill
+                pill = rgb[max(0, y1 - 8) : min(image.height, y1 + 48), x0 : min(image.width, x1 + 12)].astype(np.int16)
+                rose_cnt = int(
+                    ((pill[:, :, 0] > pill[:, :, 1] + 15) & (pill[:, :, 0] > 140) & (pill[:, :, 2] >= pill[:, :, 1] - 5)).sum()
+                ) if pill.size else 0
+                if rose_cnt >= 150:
+                    is_wm = True
+                else:
+                    bg65 = float(np.percentile(gray[y0:y1, x0:x1], 65))
+                    if not _is_enclosed_bubble(rgb, (x0, y0, x1, y1), bg65):
+                        is_wm = any(
+                            min(px1, x1 + 25) > max(px0, x0 - 10) and (y1 - 24) <= py0 <= (y1 + 16)
+                            for px0, py0, px1, py1 in pill_boxes
+                        )
             if is_wm:
                 is_top_banner = is_domain and y0 < image.height * 0.22
                 pad_up = 160 if is_top_banner else 6
@@ -1437,25 +1440,43 @@ def _analyze_bubble(original_rgb, box, bg_est):
     return kind, poly.astype(np.int32), (px1, py1, px2, py2)
 
 
-def _chord_width_fn(poly, bbox):
-    """Tính bề rộng khả dụng theo từng dải dọc y bên trong đa giác bóng thoại."""
+def _polygon_profile(poly, bbox):
+    """Tính hồ sơ bề rộng theo từng dải dọc y và tâm vùng rộng nhất của đa giác bóng thoại."""
     x1, y1, x2, y2 = bbox
     W, H = max(1, x2 - x1), max(1, y2 - y1)
     m = np.zeros((H, W), np.uint8)
     cv2.fillPoly(m, [(poly - np.array([x1, y1])).astype(np.int32)], 1)
-    cx = W // 2
+
+    widths = np.zeros(H, dtype=np.float32)
+    mids = np.full(H, W * 0.5, dtype=np.float32)
+    for row_idx in range(H):
+        xs = np.flatnonzero(m[row_idx])
+        if xs.size:
+            widths[row_idx] = float(xs[-1] - xs[0] + 1)
+            mids[row_idx] = float(xs[0] + xs[-1]) * 0.5
+
+    w2 = widths * widths
+    w2_sum = float(w2.sum())
+    if w2_sum > 0:
+        cy_pref = float((np.arange(H, dtype=np.float32) * w2).sum() / w2_sum)
+        cx_pref = float((mids * w2).sum() / w2_sum)
+    else:
+        cy_pref = H * 0.5
+        cx_pref = W * 0.5
+
+    cx_i = max(0, min(W - 1, int(round(cx_pref))))
     half = np.zeros(H, dtype=np.float32)
     for row_idx in range(H):
         row = m[row_idx]
-        if not row[cx]:
+        if not row[cx_i]:
             continue
-        left = cx
+        left = cx_i
         while left > 0 and row[left - 1]:
             left -= 1
-        right = cx
+        right = cx_i
         while right < W - 1 and row[right + 1]:
             right += 1
-        half[row_idx] = min(cx - left, right - cx)
+        half[row_idx] = min(cx_i - left, right - cx_i)
 
     def chord(ya, yb):
         a, b_idx = max(0, int(ya)), min(H, int(yb) + 1)
@@ -1463,7 +1484,12 @@ def _chord_width_fn(poly, bbox):
             return 0.0
         return float(half[a:b_idx].min()) * 2.0
 
-    return chord
+    return chord, cx_pref, cy_pref
+
+
+def _chord_width_fn(poly, bbox):
+    """Tính bề rộng khả dụng theo từng dải dọc y bên trong đa giác bóng thoại."""
+    return _polygon_profile(poly, bbox)[0]
 
 
 def _balanced_wrap(text, font, max_w):
@@ -1514,52 +1540,148 @@ def _balanced_wrap(text, font, max_w):
     return para_lines
 
 
-def _fit_balanced_layout(text, box, effect, kind="speech", poly=None):
+def _contour_greedy_wrap(text, font, step, chord, fill, H, yc, longest_w):
+    """Ngắt dòng theo độ rộng thực của từng tầng đa giác khi bóng thoại thuôn nhọn lệch tâm."""
+    words = text.split()
+    if not words:
+        return None
+    asc, desc = font.getmetrics()
+    max_lines = max(1, int((H * fill - 2.0) / max(1, step)))
+    for n_est in range(1, min(max_lines, len(words)) + 1):
+        span_h = (n_est - 1) * step + asc + desc
+        top0 = max(4.0 + asc, min(H - 4.0 - span_h + asc, yc - (span_h * 0.5) + asc))
+        lines, cur = [], []
+        wi = 0
+        failed = False
+        for li in range(max_lines):
+            yb = top0 + li * step
+            if yb + desc > H - 4:
+                failed = True
+                break
+            lim = chord(yb - asc, yb + desc) * fill - 2.0
+            if lim < longest_w and wi < len(words):
+                if not cur:
+                    continue
+            cur = []
+            while wi < len(words):
+                cand = words[wi] if not cur else f"{' '.join(cur)} {words[wi]}"
+                if font.getlength(cand) <= lim:
+                    cur.append(words[wi])
+                    wi += 1
+                else:
+                    break
+            if cur:
+                lines.append(" ".join(cur))
+            if wi >= len(words):
+                break
+        if not failed and wi >= len(words) and lines:
+            return lines
+    return None
+
+
+def _fit_balanced_layout(text, box, effect, kind="speech", poly=None, return_anchor=False):
     """Tìm nhị phân cỡ chữ lớn nhất vừa khít khung/đa giác bóng thoại với các dòng cân bằng."""
     x, y, r, b = box
     W, H = max(8, r - x), max(8, b - y)
-    chord = _chord_width_fn(poly, box) if poly is not None else None
+    if poly is not None:
+        chord, cx_pref, cy_pref = _polygon_profile(poly, box)
+    else:
+        chord, cx_pref, cy_pref = None, W * 0.5, H * 0.5
     fill = 0.94 if kind == "narration" else (0.82 if kind in ("thought", "shout") else 0.89)
     if poly is None:
         fill = 0.95
     font_kind = "narrow" if (W < 165 or b - y > W * 1.35) else kind
 
+    def _check_poly_lines(f, lines, step, bounds, low, high):
+        if (high - low) > H * fill - 2:
+            return None
+        y_centers = []
+        for yc in (cy_pref, H * 0.5, (cy_pref + H * 0.5) * 0.5):
+            if all(abs(yc - prev) > 2.0 for prev in y_centers):
+                y_centers.append(yc)
+        for yc in y_centers:
+            top0 = yc - (low + high) * 0.5
+            lo_bound = 4.0 - low
+            hi_bound = H - 4.0 - high
+            if lo_bound <= hi_bound:
+                top0 = max(lo_bound, min(hi_bound, top0))
+            if all(
+                f.getlength(s) <= chord(top0 + i * step + bounds[i][1], top0 + i * step + bounds[i][3]) * fill - 2.0
+                for i, s in enumerate(lines)
+            ):
+                return top0
+        return None
+
     def try_size(size, strict=True):
         f = typeface(size, effect, font_kind)
-        lines = _balanced_wrap(text, f, max(12.0, W * fill - 2.0))
-        if not lines:
-            return False, None
         step = max(1, round(size * 1.24))
-        bounds = [f.getbbox(s, anchor="ms") for s in lines]
-        low = min(i * step + k[1] for i, k in enumerate(bounds))
-        high = max(i * step + k[3] for i, k in enumerate(bounds))
-        max_line_w = max(f.getlength(s) for s in lines)
-        lay = (f, lines, step, low, high)
-        if not strict:
-            return True, lay
-        if (high - low) > H * fill - 2 or max_line_w > W * fill - 2:
-            return False, lay
-        if chord is not None:
-            top0 = (H - low - high) / 2.0
-            for i, s in enumerate(lines):
-                yb = top0 + i * step
-                avail = chord(yb + bounds[i][1], yb + bounds[i][3]) * fill
-                if f.getlength(s) > avail - 2:
-                    return False, lay
-        return True, lay
+        max_w = max(12.0, W * fill - 2.0)
+
+        if poly is None or not strict:
+            lines = _balanced_wrap(text, f, max_w)
+            if not lines:
+                return False, None
+            bounds = [f.getbbox(s, anchor="ms") for s in lines]
+            low = min(i * step + k[1] for i, k in enumerate(bounds))
+            high = max(i * step + k[3] for i, k in enumerate(bounds))
+            max_line_w = max(f.getlength(s) for s in lines)
+            lay = (f, lines, step, low, high)
+            top0 = (H - low - high) * 0.5
+            if not strict:
+                return True, (lay, W * 0.5, top0)
+            if (high - low) > H * fill - 2 or max_line_w > max_w:
+                return False, (lay, W * 0.5, top0)
+            return True, (lay, W * 0.5, top0)
+
+        words = text.split()
+        if not words:
+            return False, None
+        longest_w = max(f.getlength(w) for w in words)
+        tried_lims = []
+        last_lay = None
+        for frac in (0.90, 0.78, 0.66, 0.54, 0.42, 0.32, 1.0):
+            lim = max(longest_w, max_w * frac)
+            if any(abs(lim - prev) < 1.5 for prev in tried_lims):
+                continue
+            tried_lims.append(lim)
+            lines = _balanced_wrap(text, f, lim)
+            if not lines:
+                continue
+            bounds = [f.getbbox(s, anchor="ms") for s in lines]
+            low = min(i * step + k[1] for i, k in enumerate(bounds))
+            high = max(i * step + k[3] for i, k in enumerate(bounds))
+            lay = (f, lines, step, low, high)
+            last_lay = (lay, cx_pref, (H - low - high) * 0.5)
+            top0 = _check_poly_lines(f, lines, step, bounds, low, high)
+            if top0 is not None:
+                return True, (lay, cx_pref, top0)
+
+        if "\n" not in text.strip():
+            c_lines = _contour_greedy_wrap(text, f, step, chord, fill, H, cy_pref, longest_w)
+            if c_lines:
+                bounds = [f.getbbox(s, anchor="ms") for s in c_lines]
+                low = min(i * step + k[1] for i, k in enumerate(bounds))
+                high = max(i * step + k[3] for i, k in enumerate(bounds))
+                top0 = _check_poly_lines(f, c_lines, step, bounds, low, high)
+                if top0 is not None:
+                    return True, ((f, c_lines, step, low, high), cx_pref, top0)
+        return False, last_lay
 
     lo, hi = 5, min(96, max(12, H))
     best = None
     while lo <= hi:
         mid = (lo + hi) // 2
-        ok, lay = try_size(mid, strict=True)
+        ok, res = try_size(mid, strict=True)
         if ok:
-            best, lo = lay, mid + 1
+            best, lo = res, mid + 1
         else:
             hi = mid - 1
-    if best is None or (poly is not None and best[0].size < 10):
-        return None if poly is not None else try_size(4, strict=False)[1]
-    return best
+    if best is None or (poly is not None and best[0][0].size < 10):
+        if poly is not None:
+            return (None, 0.0, 0.0) if return_anchor else None
+        fb = try_size(4, strict=False)[1]
+        return fb if return_anchor else fb[0]
+    return best if return_anchor else best[0]
 
 
 def _sample_styled_colors(wpatch, stroke_mask):
@@ -1875,10 +1997,14 @@ def paint(image, region):
     # Phân tích hình dáng bóng thoại thật để căn chữ cân bằng vừa khít đường cong
     clean_rgb = np.array(image)
     kind, poly, fit_box = _analyze_bubble(clean_rgb, region.box, bg)
-    layout = _fit_balanced_layout(region.text, fit_box, effect, kind=kind, poly=poly)
+    layout, cx_off, top_off = _fit_balanced_layout(
+        region.text, fit_box, effect, kind=kind, poly=poly, return_anchor=True
+    )
     if layout is None:
         fit_box = region.box
-        layout = _fit_balanced_layout(region.text, fit_box, effect, kind="speech", poly=None)
+        layout, cx_off, top_off = _fit_balanced_layout(
+            region.text, fit_box, effect, kind="speech", poly=None, return_anchor=True
+        )
     fx, fy, fr, fb = fit_box
     if layout is None:
         raise ValueError("Vùng chữ quá hẹp. Vẽ khung lớn hơn để đủ chỗ cho bản dịch.")
@@ -1896,7 +2022,7 @@ def paint(image, region):
     draw = ImageDraw.Draw(image)
     for i, s in enumerate(lines):
         draw.text(
-            ((fx + fr) / 2, (fy + fb - low - high) / 2 + i * step),
+            (fx + cx_off, fy + top_off + i * step),
             s,
             font=f,
             anchor="ms",

@@ -47,10 +47,11 @@ exe = EXE(
 import os
 import shutil
 
-_dist_out = os.path.join('dist', 'VietHoaTruyen', 'comic_output')
-_bak_out = os.path.join('build', '_comic_output_bak')
+_dist_dir = os.path.join(DISTPATH, 'VietHoaTruyen')
+_dist_out = os.path.join(_dist_dir, 'comic_output')
+_bak_out = os.path.join(workpath, '_comic_output_bak')
 if os.path.isdir(_dist_out) and not os.path.exists(_bak_out):
-    os.makedirs('build', exist_ok=True)
+    os.makedirs(workpath, exist_ok=True)
     shutil.move(_dist_out, _bak_out)
 
 try:
@@ -64,5 +65,5 @@ try:
         name='VietHoaTruyen',
     )
 finally:
-    if os.path.isdir(_bak_out) and os.path.isdir(os.path.join('dist', 'VietHoaTruyen')) and not os.path.exists(_dist_out):
+    if os.path.isdir(_bak_out) and os.path.isdir(_dist_dir) and not os.path.exists(_dist_out):
         shutil.move(_bak_out, _dist_out)

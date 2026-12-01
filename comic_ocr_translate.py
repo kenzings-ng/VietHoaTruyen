@@ -743,6 +743,14 @@ def _build_vision_instruction(lang: str, ocr_only: bool) -> str:
             "4. Dịch toàn bộ nội dung lời thoại/dẫn truyện trên trang sang tiếng Việt tự nhiên, "
             "đúng văn phong truyện tranh ở trường 'translated_vi': mỗi bóng thoại/hộp thoại tách thành 1 dòng riêng (ngăn cách bằng \\n), "
             "không thêm gạch đầu dòng '- ', kết thúc mỗi bóng thoại bằng dấu câu rõ ràng (., !, ?, …, ~).\n"
+            "5. QUY TẮC XƯNG HÔ & GIỚI TÍNH (BẮT BUỘC):\n"
+            "   - Quan sát trực tiếp hình vẽ nhân vật (nam hay nữ, tuổi tác, trang phục) và ĐUÔI BÓNG THOẠI để xác định đúng ai đang nói với ai trên từng khung tranh.\n"
+            "   - TUYỆT ĐỐI không gọi nhân vật nữ là 'huynh', 'ca', 'anh', 'hắn', và không để nhân vật nam tự xưng 'muội' hay 'thiếp'.\n"
+            "   - KHÔNG tự ý thêm 'huynh'/'muội'/'tỷ'/'đệ' khi bản gốc chỉ gọi bằng tôn hiệu/chức danh "
+            "(vd: 세존 = Thế Tôn / người, 사존 = Sư tôn / người, 선자 = Tiên tử, 님 = ngài / người). "
+            "Chỉ dùng 'huynh'/'ca' khi bản gốc rõ ràng có từ chỉ anh/huynh nam (오라버니, 형, 사형, 兄, 师兄) nói với nhân vật nam.\n"
+            "   - Khi đệ tử/hậu bối nói với sư tôn/tiền bối thì xưng 'đệ tử'/'đồ nhi'/'ta' đúng giới tính người nói trên tranh; "
+            "nếu đổi cặp nhân vật đối thoại so với trang trước, phải đổi lại xưng hô theo đúng giới tính mới.\n"
         )
     )
 
@@ -1117,8 +1125,9 @@ def vision_ocr_batch(
         if not ocr_only and prior_history:
             ctx_lines = "\n".join(f"- {src} => {dst}" for src, dst in prior_history[-10:])
             prompt_text += (
-                "\nNGỮ CẢNH CÁC TRANG TRƯỚC (giữ nhất quán tuyệt đối tên riêng, danh xưng, "
-                "chiêu thức và cách xưng hô):\n"
+                "\nNGỮ CẢNH CÁC TRANG TRƯỚC (chỉ dùng để đồng nhất tên riêng, danh xưng, chiêu thức; "
+                "khi sang cảnh/nhân vật mới phải đối chiếu lại hình vẽ & đuôi bóng thoại để chia đúng giới tính, "
+                "TUYỆT ĐỐI không bê máy móc 'huynh'/'muội' sang nhân vật khác giới tính):\n"
                 + ctx_lines
             )
 

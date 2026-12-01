@@ -31,6 +31,11 @@ _SKIP_URL_TOKENS = (
     "/_next/static/",
     "/static/js/",
     "/static/css/",
+    "/static/img/",
+    "/s.png",
+    "/spacer.",
+    "/blank.",
+    "/pixel.",
     ".svg",
     ".gif",
 )
@@ -56,7 +61,7 @@ def _normalize_candidate(raw_url: str, base_url: str) -> str:
         .strip()
     )
     cleaned = html.unescape(cleaned)
-    if not cleaned or cleaned.startswith("data:") or cleaned.startswith("javascript:"):
+    if not cleaned or cleaned == "#" or cleaned.startswith(("data:", "javascript:", "#")):
         return ""
     return urllib.parse.urljoin(base_url, cleaned)
 

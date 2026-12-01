@@ -418,6 +418,8 @@ def resolve_lang(lang_arg: str, url: str | None = None) -> str:
             return "chi_tra"
         if "newtoki" in low or "manatoki" in low:
             return "kor"
+        if "mangakatana" in low:
+            return "eng"
         return "chi_sim"
     return "eng"
 

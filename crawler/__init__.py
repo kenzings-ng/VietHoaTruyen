@@ -1,4 +1,4 @@
-"""Bộ tải ảnh chương truyện đa nguồn (Kuaikan, Manhuagui, MangaDex, HTML/phân trang)."""
+"""Bộ tải ảnh chương truyện đa nguồn (Kuaikan, Manhuagui, Newtoki, MangaDex, MangaKatana, HTML/phân trang)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Callable
 
-from crawler import common, generic, kuaikan, mangadex, manhuagui, newtoki
+from crawler import common, generic, kuaikan, mangadex, mangakatana, manhuagui, newtoki
 
 ExtractorFn = Callable[..., dict]
 
@@ -15,6 +15,7 @@ _EXTRACTORS: list[tuple[str, Callable[[str], bool], ExtractorFn]] = [
     ("Manhuagui (gồm trang phân trang)", manhuagui.can_handle, manhuagui.extract_manhuagui_chapter),
     ("Newtoki / Manatoki", newtoki.can_handle, newtoki.extract_newtoki_chapter),
     ("MangaDex", mangadex.can_handle, mangadex.extract_mangadex_chapter),
+    ("MangaKatana", mangakatana.can_handle, mangakatana.extract_mangakatana_chapter),
 ]
 
 
@@ -55,6 +56,7 @@ __all__ = [
     "generic",
     "kuaikan",
     "mangadex",
+    "mangakatana",
     "manhuagui",
     "newtoki",
     "supported_sites",

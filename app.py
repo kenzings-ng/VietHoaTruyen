@@ -258,7 +258,7 @@ def gui(initial=None):
     )
     ttk.Label(
         container,
-        text="Dịch tự động từ link truyện (Kuaikan, Manhuagui, Newtoki, MangaDex…) hoặc Việt hóa PDF.",
+        text="Dịch tự động từ link truyện (Kuaikan, Manhuagui, Newtoki, MangaDex, MangaKatana…) hoặc Việt hóa PDF.",
         style="Sub.TLabel",
     ).grid(row=1, column=0, sticky="w", pady=(2, 12))
 
@@ -315,7 +315,7 @@ def gui(initial=None):
 
     ttk.Label(
         tab_url,
-        text="Link chương truyện (Kuaikan, Manhuagui, Newtoki, MangaDex, web HTML…)",
+        text="Link chương truyện (Kuaikan, Manhuagui, Newtoki, MangaDex, MangaKatana, web HTML…)",
         style="Card.TLabel",
     ).grid(
         row=0, column=0, columnspan=2, sticky="w"
